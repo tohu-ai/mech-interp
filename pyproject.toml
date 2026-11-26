@@ -1,0 +1,42 @@
+[project]
+name = "mechinterp"
+version = "0.1.0"
+description = "A learning path in mechanistic interpretability: GPT-2 small, then Qwen3, via TransformerLens"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Harelix (Harel Gal)" }]
+requires-python = ">=3.11"
+dependencies = [
+    "circuitsvis>=1.43.3",
+    "datasets>=4.8.5",
+    "einops>=0.8.2",
+    "ipywidgets>=8.1.8",
+    "jaxtyping>=0.3.9",
+    "jupyterlab>=4.5.7",
+    "matplotlib>=3.10.9",
+    "numpy>=2.4.4",
+    "pandas>=3.0.2",
+    "plotly>=6.7.0",
+    "python-dotenv>=1.2.2",
+    "sae-lens>=6.55.1",
+    "scikit-learn>=1.9.1",
+    "torch>=2.11.0",
+    "transformer-lens>=3.1.0",
+    "transformers>=5.7.0",
+]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.2.0",
+    "ruff>=0.15.12",
+]
+
+# The shared helpers in src/mechinterp/ install with the environment (uv sync), so every notebook can
+# `from mechinterp.truth import ...` whichever folder its kernel starts in.
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mechinterp"]

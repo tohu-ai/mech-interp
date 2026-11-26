@@ -1,0 +1,32 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Local secrets
+.env
+.hf_token
+
+# Jupyter
+.ipynb_checkpoints/
+
+# This computer's interp settings
+.interp.local
+
+# macOS folder metadata
+.DS_Store
+
+# Personal scratch notebooks
+notebooks/scratch/
+
+# Full texts of papers kept for reading (copyrighted; link to them instead)
+docs/incontentlearning
+
+# Attribution graphs notebook 07 builds (seconds each; rebuilt on demand)
+notebooks/graphs/

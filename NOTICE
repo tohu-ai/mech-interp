@@ -1,0 +1,12 @@
+Inside the Model: a learning path in mechanistic interpretability
+Copyright 2026 Harelix (Harel Gal)
+
+This product includes notebooks, code and text written by Harelix (Harel Gal).
+
+If you redistribute this work or a derivative of it, the Apache License 2.0
+(section 4) requires you to keep this NOTICE file, the LICENSE, and the
+copyright notices, and to state which files you changed.
+
+Model weights and datasets that the notebooks download (GPT-2, Qwen3, Gemma-2,
+Gemma Scope, pile-10k, SST-2 and others) are not part of this work and are
+covered by their own licences and terms.

@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Opens a lesson as a web page whose cells run on a real Python kernel, and prints the link to open
+# (its token travels in the link's #fragment, which never reaches a web server). Run it through interp,
+# which works from any folder:
+#   interp local lesson [lesson]   cells run on this computer   (= scripts/lesson-kernel [lesson])
+#   interp lesson [lesson]         cells run on the GPU box     (= scripts/lesson-kernel --box [lesson]),
+#                                  through an SSH tunnel; starts a stopped box, which bills until interp down
+# lesson: a notebook's number or name (02 → 02-qwen3-reading); default 01.
+#
+# The pages: if nothing answers at LESSON_SITE, this serves the built site in site/ there (the public repo
+# ships it; where the site's source sits next to this folder, build it there with pnpm build:site, or run pnpm dev).
+# Env: LESSON_KERNEL_PORT (the first free port from 8899), LESSON_SITE (http://localhost:4380).
+# LESSON_REMOTE=1 is set by --box for the copy that runs on the box: kernels only, no pages.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+BOX=0
+if [ "${1:-}" = --box ]; then BOX=1; shift; fi
+SLUG="${1:-01}"
+REMOTE="${LESSON_REMOTE:-0}"
+SITE="${LESSON_SITE:-http://localhost:4380}"
+
+# A kernel server left running elsewhere shouldn't block this one: take the first free port.
+free_port() {
+  python3 -c 'import socket
+for p in range(8899, 8999):
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", p)); print(p); break
+    except OSError:
+        pass
+    finally:
+        s.close()'
+}
+PORT="${LESSON_KERNEL_PORT:-$(free_port)}"
+
+if [ ! -f "notebooks/$SLUG.ipynb" ]; then
+  match=(notebooks/"$SLUG"*.ipynb)
+  [ -f "${match[0]}" ] || { echo "No notebook matches '$SLUG' in notebooks/." >&2; exit 1; }
+  SLUG="$(basename "${match[0]}" .ipynb)"
+fi
+
+# The pages, on this computer only.
+if [ "$REMOTE" = 0 ]; then
+  if ! curl -s -m 2 -o /dev/null "$SITE"; then
+    if [ -f site/index.html ]; then
+      site_port="${SITE##*:}"; site_port="${site_port%%/*}"
+      python3 -m http.server "$site_port" --bind 127.0.0.1 --directory site >/dev/null 2>&1 &
+      SITE_PID=$!
+      trap 'kill "$SITE_PID" 2>/dev/null || true' EXIT
+      for _ in $(seq 1 20); do curl -s -m 1 -o /dev/null "$SITE" && break; sleep 0.25; done
+      curl -s -m 2 -o /dev/null "$SITE" || { echo "Couldn't serve the lesson pages at $SITE: is something else using that port?" >&2; exit 1; }
+    else
+      echo "The lesson pages aren't here (no site/ folder) and nothing answers at $SITE." >&2
+      if [[ -d ../mechinterp-blog ]]; then
+        echo "In ../mechinterp-blog: pnpm build:site (once), or pnpm dev." >&2
+      else
+        echo "site/ ships with the repo: run git pull, or clone it again." >&2
+      fi
+      exit 1
+    fi
+  fi
+  if [ ! -f "site/lessons/$SLUG/index.html" ] && ! curl -sf -m 2 -o /dev/null "$SITE/lessons/$SLUG/"; then
+    echo "Lesson $SLUG has no web page yet. Open it in JupyterLab instead: interp local lab (or interp lab on the box)." >&2
+    exit 1
+  fi
+fi
+
+if [ "$BOX" = 1 ]; then
+  # The same script runs on the box, kernels only; -L makes the box's 127.0.0.1:$PORT this computer's
+  # 127.0.0.1:$PORT, so the page connects as if the server were local. Ctrl-C stops both.
+  echo "Copying this repository to the box (starts it if it's stopped; it bills until interp down)…"
+  scripts/interp push
+  scripts/interp ssh -L "$PORT:127.0.0.1:$PORT" \
+    "export PATH=\"\$HOME/.local/bin:\$PATH\"; cd ~/mechinterp && LESSON_REMOTE=1 LESSON_KERNEL_PORT=$PORT LESSON_SITE='$SITE' scripts/lesson-kernel '$SLUG'"
+  exit $?
+fi
+
+TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+SERVER="http://127.0.0.1:$PORT"
+
+printf '\n\033[1mOpen this link:\033[0m %s/lessons/%s/#token=%s&server=%s\n' "$SITE" "$SLUG" "$TOKEN" "$SERVER"
+printf 'Then press Connect on the page. Keep this terminal open; Ctrl-C here stops the kernels.\n\n'
+
+# Only pages on localhost may call this server, and it listens on 127.0.0.1 only.
+# Kernels run in notebooks/, like the notebooks themselves. Idle kernels whose
+# page was closed are shut down after 30 minutes.
+# TQDM_DISABLE: progress bars are ipywidgets, which the lesson page doesn't render.
+# Not exec: on this computer the trap above stops the page server when this ends.
+TQDM_DISABLE=1 uv run jupyter server \
+  --no-browser \
+  --ip=127.0.0.1 \
+  --port="$PORT" \
+  --ServerApp.port_retries=0 \
+  --ServerApp.token="$TOKEN" \
+  --ServerApp.allow_origin_pat='^https?://(localhost|127\.0\.0\.1)(:[0-9]+)?$' \
+  --ServerApp.root_dir=notebooks \
+  --MappingKernelManager.cull_idle_timeout=1800 \
+  --MappingKernelManager.cull_interval=300 \
+  --MappingKernelManager.cull_connected=False

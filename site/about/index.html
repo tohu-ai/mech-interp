@@ -1,0 +1,135 @@
+<!DOCTYPE html><html lang="en" class="scroll-smooth"> <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="generator" content="Astro v5.18.1"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="canonical" href="https://mechinterp.example.com/about/"><link rel="sitemap" href="/sitemap-index.xml"><title>About — Inside the Model</title><meta name="description" content="About the author and the series."><meta property="og:type" content="website"><meta property="og:title" content="About — Inside the Model"><meta property="og:description" content="About the author and the series."><meta property="og:url" content="https://mechinterp.example.com/about/"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="About — Inside the Model"><meta name="twitter:description" content="About the author and the series."><!-- Theme bootstrap: runs before paint to avoid a flash. "system" (the default)
+     follows the OS between Light and Dark; any other value is a theme id. --><script>(function(){const darkThemes = ["dark","paper-night","mocha","moon"];
+
+  (function () {
+    var root = document.documentElement;
+    var mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+    function apply(choice) {
+      var id = choice && choice !== 'system' ? choice : mq && mq.matches ? 'dark' : 'light';
+      root.dataset.theme = id;
+      root.classList.toggle('dark', darkThemes.indexOf(id) !== -1);
+    }
+    var stored = 'system';
+    try {
+      stored = localStorage.getItem('theme') || 'system';
+      // Keep the assistant's column if it was open on the previous page (no flash of "On this page").
+      if (sessionStorage.getItem('assistant-open') === '1') root.classList.add('assistant-open');
+    } catch (_) {}
+    apply(stored);
+    window.__setTheme = function (choice) {
+      try {
+        localStorage.setItem('theme', choice);
+      } catch (_) {}
+      apply(choice);
+      document.dispatchEvent(new CustomEvent('themechange', { detail: choice }));
+    };
+    if (mq)
+      mq.addEventListener('change', function () {
+        var c = 'system';
+        try {
+          c = localStorage.getItem('theme') || 'system';
+        } catch (_) {}
+        if (c === 'system') apply(c);
+      });
+  })();
+})();</script><link rel="stylesheet" href="/_astro/_slug_.DUi0O7mm.css"></head> <body class="min-h-screen flex flex-col"> <header id="site-header" class="sticky top-0 z-40 border-b border-slate-200 dark:border-slate-800 bg-page/90 backdrop-blur"> <div class="mx-auto px-5 max-w-3xl"> <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-5 pb-3"> <a href="/" class="shrink-0 whitespace-nowrap font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100 hover:text-sky-700 dark:hover:text-sky-300 transition-colors"> Inside the Model </a> <div class="flex items-center gap-2"> <button id="assistant-button" type="button" aria-pressed="false" class="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-sm
+         text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-500 transition-colors
+         aria-pressed:border-sky-700 aria-pressed:text-sky-800 dark:aria-pressed:border-sky-300 dark:aria-pressed:text-sky-200"> <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-sparkles lucide-stars" aria-hidden="true"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"></path><path d="M20 2v4"></path><path d="M22 4h-4"></path><circle cx="4" cy="20" r="2"></circle></svg> <span>Ask Assistant</span> <kbd class="hidden md:inline font-sans text-xs text-slate-500 dark:text-slate-400">⌘I</kbd> </button> <script>
+  (function () {
+    var b = document.getElementById('assistant-button');
+    if (!b) return;
+    b.addEventListener('click', function () {
+      document.dispatchEvent(new CustomEvent('assistant:toggle'));
+    });
+    document.addEventListener('assistant:state', function (e) {
+      b.setAttribute('aria-pressed', e.detail ? 'true' : 'false');
+    });
+  })();
+</script> <button id="settings-button" type="button" popovertarget="settings-panel" aria-haspopup="dialog" class="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-sm
+         text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-500 transition-colors"> <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-settings" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"></path><circle cx="12" cy="12" r="3"></circle></svg> <span>Settings</span> </button> <div id="settings-panel" popover role="dialog" aria-labelledby="settings-title" class="settings-panel m-0 w-80 max-w-[calc(100vw-1.5rem)] max-h-[80vh] overflow-y-auto rounded-xl border border-slate-200
+         dark:border-slate-700 bg-page dark:bg-slate-900 p-4 text-slate-800 dark:text-slate-200 shadow-xl"> <h2 id="settings-title" class="sr-only">Settings</h2> <section aria-labelledby="appearance-title"> <h3 id="appearance-title" class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+Appearance
+</h3> <fieldset class="mt-3"> <legend class="text-sm font-medium text-slate-900 dark:text-slate-100">Theme</legend> <div class="mt-2">  <label class="theme-option flex items-center gap-3 rounded-md px-2 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"> <input type="radio" name="theme" value="system" class="sr-only peer"> <span aria-hidden="true" class="swatch inline-flex h-6 w-6 shrink-0 rounded-full border border-slate-300 dark:border-slate-600" style="background:linear-gradient(135deg,#ffffff 50%,#020617 50%)"></span> <span class="flex-1 text-sm"> System <span class="block text-xs text-slate-500 dark:text-slate-400">Follows your device: Light or Dark</span> </span> <span class="check text-sky-700 dark:text-sky-300 invisible" aria-hidden="true">✓</span> </label> </div><div class="mt-2">  <label class="theme-option flex items-center gap-3 rounded-md px-2 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"> <input type="radio" name="theme" value="light" class="sr-only peer"> <span aria-hidden="true" class="swatch inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-slate-300 dark:border-slate-600 text-[11px] font-semibold" style="background:#ffffff;color:#0f172a;box-shadow:inset -6px 0 0 #0369a1">
+Aa
+</span> <span class="flex-1 text-sm"> Light  </span> <span class="check text-sky-700 dark:text-sky-300 invisible" aria-hidden="true">✓</span> </label><label class="theme-option flex items-center gap-3 rounded-md px-2 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"> <input type="radio" name="theme" value="dark" class="sr-only peer"> <span aria-hidden="true" class="swatch inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-slate-300 dark:border-slate-600 text-[11px] font-semibold" style="background:#020617;color:#e2e8f0;box-shadow:inset -6px 0 0 #7dd3fc">
+Aa
+</span> <span class="flex-1 text-sm"> Dark  </span> <span class="check text-sky-700 dark:text-sky-300 invisible" aria-hidden="true">✓</span> </label><label class="theme-option flex items-center gap-3 rounded-md px-2 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"> <input type="radio" name="theme" value="paper" class="sr-only peer"> <span aria-hidden="true" class="swatch inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-slate-300 dark:border-slate-600 text-[11px] font-semibold" style="background:#f3ece0;color:#201b17;box-shadow:inset -6px 0 0 #6a5540">
+Aa
+</span> <span class="flex-1 text-sm"> Paper  </span> <span class="check text-sky-700 dark:text-sky-300 invisible" aria-hidden="true">✓</span> </label><label class="theme-option flex items-center gap-3 rounded-md px-2 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"> <input type="radio" name="theme" value="paper-night" class="sr-only peer"> <span aria-hidden="true" class="swatch inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-slate-300 dark:border-slate-600 text-[11px] font-semibold" style="background:#17120f;color:#ebe0db;box-shadow:inset -6px 0 0 #bfa387">
+Aa
+</span> <span class="flex-1 text-sm"> Paper night  </span> <span class="check text-sky-700 dark:text-sky-300 invisible" aria-hidden="true">✓</span> </label> </div><div class="mt-2"> <p class="mt-3 mb-1 text-xs text-slate-500 dark:text-slate-400">Catppuccin</p> <label class="theme-option flex items-center gap-3 rounded-md px-2 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"> <input type="radio" name="theme" value="latte" class="sr-only peer"> <span aria-hidden="true" class="swatch inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-slate-300 dark:border-slate-600 text-[11px] font-semibold" style="background:#eff1f5;color:#4c4f69;box-shadow:inset -6px 0 0 #164bb6">
+Aa
+</span> <span class="flex-1 text-sm"> Latte  </span> <span class="check text-sky-700 dark:text-sky-300 invisible" aria-hidden="true">✓</span> </label><label class="theme-option flex items-center gap-3 rounded-md px-2 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"> <input type="radio" name="theme" value="mocha" class="sr-only peer"> <span aria-hidden="true" class="swatch inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-slate-300 dark:border-slate-600 text-[11px] font-semibold" style="background:#1e1e2e;color:#cdd6f4;box-shadow:inset -6px 0 0 #89b4fa">
+Aa
+</span> <span class="flex-1 text-sm"> Mocha  </span> <span class="check text-sky-700 dark:text-sky-300 invisible" aria-hidden="true">✓</span> </label> </div><div class="mt-2"> <p class="mt-3 mb-1 text-xs text-slate-500 dark:text-slate-400">Rosé Pine</p> <label class="theme-option flex items-center gap-3 rounded-md px-2 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"> <input type="radio" name="theme" value="dawn" class="sr-only peer"> <span aria-hidden="true" class="swatch inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-slate-300 dark:border-slate-600 text-[11px] font-semibold" style="background:#faf4ed;color:#575279;box-shadow:inset -6px 0 0 #22596f">
+Aa
+</span> <span class="flex-1 text-sm"> Dawn  </span> <span class="check text-sky-700 dark:text-sky-300 invisible" aria-hidden="true">✓</span> </label><label class="theme-option flex items-center gap-3 rounded-md px-2 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"> <input type="radio" name="theme" value="moon" class="sr-only peer"> <span aria-hidden="true" class="swatch inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-slate-300 dark:border-slate-600 text-[11px] font-semibold" style="background:#232136;color:#e0def4;box-shadow:inset -6px 0 0 #9ccfd8">
+Aa
+</span> <span class="flex-1 text-sm"> Moon  </span> <span class="check text-sky-700 dark:text-sky-300 invisible" aria-hidden="true">✓</span> </label> </div> </fieldset> </section> </div> <script>
+  (function () {
+    var btn = document.getElementById('settings-button');
+    var panel = document.getElementById('settings-panel');
+    if (!btn || !panel) return;
+    var radios = panel.querySelectorAll('input[name="theme"]');
+    function mark(choice) {
+      radios.forEach(function (r) {
+        r.checked = r.value === choice;
+        r.closest('label').classList.toggle('is-selected', r.checked);
+      });
+    }
+    var stored = 'system';
+    try {
+      stored = localStorage.getItem('theme') || 'system';
+    } catch (_) {}
+    mark(stored);
+    radios.forEach(function (r) {
+      r.addEventListener('change', function () {
+        window.__setTheme(r.value);
+        mark(r.value);
+      });
+    });
+    document.addEventListener('themechange', function (e) {
+      mark(e.detail);
+    });
+    // Anchor the panel under the button, right-aligned, inside the viewport.
+    function place() {
+      var b = btn.getBoundingClientRect();
+      var w = panel.offsetWidth;
+      var left = Math.max(12, Math.min(b.right - w, window.innerWidth - w - 12));
+      panel.style.inset = 'auto'; // the default popover position is centred and stretched
+      panel.style.position = 'fixed';
+      panel.style.top = b.bottom + 8 + 'px';
+      panel.style.left = left + 'px';
+    }
+    panel.addEventListener('toggle', function (e) {
+      if (e.newState === 'open') {
+        place();
+        var sel = panel.querySelector('input[name="theme"]:checked') || radios[0];
+        sel && sel.focus();
+      }
+    });
+    // When it closes from inside (Esc), put keyboard focus back on the button.
+    panel.addEventListener('beforetoggle', function (e) {
+      if (e.newState === 'closed' && panel.contains(document.activeElement)) {
+        setTimeout(function () {
+          btn.focus();
+        }, 0);
+      }
+    });
+    window.addEventListener('resize', function () {
+      if (panel.matches(':popover-open')) place();
+    });
+  })();
+</script> </div> </div> <nav aria-label="Main" class="nav-scroll -mx-5 px-5 overflow-x-auto overflow-y-hidden"> <ul class="flex gap-5 sm:gap-6 text-[0.9375rem] font-medium whitespace-nowrap"> <li> <a href="/get-started" class="inline-block py-2 border-b-2 transition-colors border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600"> Get started </a> </li><li> <a href="/roadmap" class="inline-block py-2 border-b-2 transition-colors border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600"> Roadmap </a> </li><li> <a href="/glossary" class="inline-block py-2 border-b-2 transition-colors border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600"> Glossary </a> </li><li> <a href="/posts" class="inline-block py-2 border-b-2 transition-colors border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600"> Archive </a> </li><li> <a href="/tags" class="inline-block py-2 border-b-2 transition-colors border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600"> Tags </a> </li><li> <a href="/about" aria-current="page" class="inline-block py-2 border-b-2 transition-colors border-sky-700 dark:border-sky-300 text-slate-900 dark:text-slate-100"> About </a> </li> </ul> </nav> </div> </header> <script type="module">const e=document.getElementById("site-header");if(e){const t=()=>document.documentElement.style.setProperty("--header-h",`${e.offsetHeight}px`);t(),new ResizeObserver(t).observe(e)}</script> <main class="flex-1 mx-auto w-full px-5 py-10 max-w-3xl">  <article class="prose dark:prose-invert max-w-none"> <h1>About</h1> <p>
+I'm Harel — a working programmer with the usual ML fundamentals
+      under my belt: I've trained classifiers, fine-tuned a few open models,
+      and read a fair share of papers. What I haven't done is look <em>inside</em>
+a transformer and understand what individual circuits are computing.
+      This blog is the public record of me trying to fix that, one weekend
+      at a time.
+</p> <p>
+Expect: slow, careful walkthroughs, plenty of code, occasional dead
+      ends, and the kind of mistakes you only catch by writing things down.
+      The goal isn't to become a researcher — it's to build genuine intuition
+      for how these models work. If that's useful to you too, welcome.
+</p> </article>  </main> <footer class="border-t border-slate-200 dark:border-slate-800 mt-16"> <div class="max-w-3xl mx-auto px-5 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-sm text-slate-500 dark:text-slate-400"> <p>© 2026 Harel</p> <div class="flex items-center gap-4">  </div> </div> </footer> <style>astro-island,astro-slot,astro-static-slot{display:contents}</style><script>(()=>{var l=(n,t)=>{let i=async()=>{await(await n())()},e=typeof t.value=="object"?t.value:void 0,s={timeout:e==null?void 0:e.timeout};"requestIdleCallback"in window?window.requestIdleCallback(i,s):setTimeout(i,s.timeout||200)};(self.Astro||(self.Astro={})).idle=l;window.dispatchEvent(new Event("astro:idle"));})();</script><script>(()=>{var A=Object.defineProperty;var g=(i,o,a)=>o in i?A(i,o,{enumerable:!0,configurable:!0,writable:!0,value:a}):i[o]=a;var d=(i,o,a)=>g(i,typeof o!="symbol"?o+"":o,a);{let i={0:t=>m(t),1:t=>a(t),2:t=>new RegExp(t),3:t=>new Date(t),4:t=>new Map(a(t)),5:t=>new Set(a(t)),6:t=>BigInt(t),7:t=>new URL(t),8:t=>new Uint8Array(t),9:t=>new Uint16Array(t),10:t=>new Uint32Array(t),11:t=>1/0*t},o=t=>{let[l,e]=t;return l in i?i[l](e):void 0},a=t=>t.map(o),m=t=>typeof t!="object"||t===null?t:Object.fromEntries(Object.entries(t).map(([l,e])=>[l,o(e)]));class y extends HTMLElement{constructor(){super(...arguments);d(this,"Component");d(this,"hydrator");d(this,"hydrate",async()=>{var b;if(!this.hydrator||!this.isConnected)return;let e=(b=this.parentElement)==null?void 0:b.closest("astro-island[ssr]");if(e){e.addEventListener("astro:hydrate",this.hydrate,{once:!0});return}let c=this.querySelectorAll("astro-slot"),n={},h=this.querySelectorAll("template[data-astro-template]");for(let r of h){let s=r.closest(this.tagName);s!=null&&s.isSameNode(this)&&(n[r.getAttribute("data-astro-template")||"default"]=r.innerHTML,r.remove())}for(let r of c){let s=r.closest(this.tagName);s!=null&&s.isSameNode(this)&&(n[r.getAttribute("name")||"default"]=r.innerHTML)}let p;try{p=this.hasAttribute("props")?m(JSON.parse(this.getAttribute("props"))):{}}catch(r){let s=this.getAttribute("component-url")||"<unknown>",v=this.getAttribute("component-export");throw v&&(s+=` (export ${v})`),console.error(`[hydrate] Error parsing props for component ${s}`,this.getAttribute("props"),r),r}let u;await this.hydrator(this)(this.Component,p,n,{client:this.getAttribute("client")}),this.removeAttribute("ssr"),this.dispatchEvent(new CustomEvent("astro:hydrate"))});d(this,"unmount",()=>{this.isConnected||this.dispatchEvent(new CustomEvent("astro:unmount"))})}disconnectedCallback(){document.removeEventListener("astro:after-swap",this.unmount),document.addEventListener("astro:after-swap",this.unmount,{once:!0})}connectedCallback(){if(!this.hasAttribute("await-children")||document.readyState==="interactive"||document.readyState==="complete")this.childrenConnectedCallback();else{let e=()=>{document.removeEventListener("DOMContentLoaded",e),c.disconnect(),this.childrenConnectedCallback()},c=new MutationObserver(()=>{var n;((n=this.lastChild)==null?void 0:n.nodeType)===Node.COMMENT_NODE&&this.lastChild.nodeValue==="astro:end"&&(this.lastChild.remove(),e())});c.observe(this,{childList:!0}),document.addEventListener("DOMContentLoaded",e)}}async childrenConnectedCallback(){let e=this.getAttribute("before-hydration-url");e&&await import(e),this.start()}async start(){let e=JSON.parse(this.getAttribute("opts")),c=this.getAttribute("client");if(Astro[c]===void 0){window.addEventListener(`astro:${c}`,()=>this.start(),{once:!0});return}try{await Astro[c](async()=>{let n=this.getAttribute("renderer-url"),[h,{default:p}]=await Promise.all([import(this.getAttribute("component-url")),n?import(n):()=>()=>{}]),u=this.getAttribute("component-export")||"default";if(!u.includes("."))this.Component=h[u];else{this.Component=h;for(let f of u.split("."))this.Component=this.Component[f]}return this.hydrator=p,this.hydrate},e,this)}catch(n){console.error(`[astro-island] Error hydrating ${this.getAttribute("component-url")}`,n)}}attributeChangedCallback(){this.hydrate()}}d(y,"observedAttributes",["props"]),customElements.get("astro-island")||customElements.define("astro-island",y)}})();</script><astro-island uid="1utqTA" prefix="r3" component-url="/_astro/Assistant.T4f1bi6B.js" component-export="default" renderer-url="/_astro/client.DYKcjN1Z.js" props="{}" ssr client="idle" opts="{&quot;name&quot;:&quot;Assistant&quot;,&quot;value&quot;:true}"></astro-island> </body></html>

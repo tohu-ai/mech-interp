@@ -1,0 +1,654 @@
+#!/usr/bin/env bash
+# A GPU box on AWS for this repository's notebooks (Qwen and friends), that never runs forever.
+#
+#   interp install     once: make `interp` a command you can run from any folder (links it into ~/.local/bin)
+#
+#   interp local               which notebooks this computer can run, and which need the box
+#   interp local run <nb|all>  run notebooks here, top to bottom, saving their outputs (e.g. interp local run 02)
+#   interp local lab           open JupyterLab here
+#   interp local lesson [nb]   a lesson page on the lesson site, its cells running here (default 01)
+#   interp notebook run        open the box's notebooks in VS Code via Remote-SSH (starts a stopped box)
+#   interp lab                 JupyterLab on the box, opened here through an SSH tunnel (starts a stopped box)
+#   interp lesson [nb]         a lesson page on the lesson site, its cells running on the box (starts a stopped box)
+#
+#   interp check       before anything else: is this computer and AWS account ready? (only looks)
+#   interp up          start (or create) the box, copy this repository up, set it up, write the SSH host
+#   interp start      start a stopped box and point the `interp` SSH host at it (no copy, no setup)
+#   interp ssh         a shell on the box (starts a stopped box; never creates one)
+#   interp push        copy this repository to the box (files newer on the box are kept)
+#   interp pull        copy the box's work back here (files newer here are kept)
+#   interp login       log in to Hugging Face on the box (only for gated models, e.g. Gemma)
+#   interp status      state, address, uptime, time left before an idle stop
+#   interp state       "running <address>", "stopped", … or "none": only looks
+#   interp watchdog    bring the box's watchdog up to date (and its limits)
+#   interp down        stop it (the disk is kept: no billing for the GPU)
+#   interp destroy     terminate it and delete its disk, key and security group (asks first)
+#
+# On the box a watchdog shuts it down after IDLE_MIN minutes with the GPU idle and nobody connected,
+# or MAX_HOURS after it started, whatever is happening.
+# Shutting down stops the instance (it isn't terminated).
+#
+# Sizes (INTERP_SIZE; only used when the box is created: an existing box keeps its type):
+#   small    g6.2xlarge    L4, 24 GB GPU, 32 GB RAM     ~$0.98/h   up to Qwen3-4B in bf16
+#   medium   g6e.2xlarge   L40S, 48 GB GPU, 64 GB RAM   ~$2.24/h   Qwen3-4B in fp32 (every notebook as written)
+#   large    g7e.4xlarge   96 GB GPU, 128 GB RAM        ~$4.00/h   Qwen3-14B (the default)
+# Prices: on demand in us-east-1, October 2026; other regions differ.
+#
+# Settings (environment, prefixed so a stray NAME or TYPE in the shell can't pick another box):
+# INTERP_SIZE (large), INTERP_REGION (us-east-1), INTERP_TYPE and INTERP_FALLBACK_TYPES (override the
+# size's), INTERP_IDLE_MIN (60), INTERP_MAX_HOURS (12), INTERP_DISK_GB (200), INTERP_NAME (interp),
+# INTERP_SHARED (0), INTERP_OWNER_BUSY and INTERP_OWNER_STAMP (below). The AWS CLI uses your usual profile.
+#
+# This computer's settings can live in .interp.local at the repository root (INTERP_*=value lines, not
+# committed); the environment wins over the file.
+#
+# A shared box (INTERP_SHARED=1, with INTERP_NAME and INTERP_REGION naming it) belongs to another project.
+# interp starts it, copies this repository up and sets up its own environment there, but never creates or
+# destroys it, and `down` won't stop it while its owner is working (interp down --force does). The owner is
+# described by two settings, normally in .interp.local:
+#   INTERP_OWNER_BUSY   a shell command run on the box that exits 0 while the owner is working (required)
+#   INTERP_OWNER_STAMP  a file on the box that the owner's own idle watchdog reads; interp touches it while
+#                       notebooks work, so that watchdog doesn't stop the box under a running notebook
+# interp's watchdog runs alongside the owner's: notebook work keeps both from stopping the box.
+
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+if [ -f "$REPO/.interp.local" ]; then
+  while IFS='=' read -r key value; do
+    [ -n "${!key+x}" ] || export "$key=$value"
+  done < <(grep -E '^INTERP_[A-Z_]+=' "$REPO/.interp.local")
+fi
+
+REGION="${INTERP_REGION:-us-east-1}"
+SIZE="${INTERP_SIZE:-large}"
+# The fallback is tried when no zone has capacity for the first type: same GPU memory or more, more RAM.
+case "$SIZE" in
+  small)  SIZE_TYPE=g6.2xlarge;  SIZE_FALLBACK=g5.2xlarge ;;
+  medium) SIZE_TYPE=g6e.2xlarge; SIZE_FALLBACK=g6e.4xlarge ;;
+  large)  SIZE_TYPE=g7e.4xlarge; SIZE_FALLBACK=g6e.4xlarge ;;
+  *) echo "INTERP_SIZE is small, medium or large (not \"$SIZE\")." >&2; exit 1 ;;
+esac
+TYPE="${INTERP_TYPE:-$SIZE_TYPE}"
+FALLBACK_TYPES="${INTERP_FALLBACK_TYPES-$SIZE_FALLBACK}"   # empty: no fallback
+# Running On-Demand G and VT instances, in vCPUs: the quota every one of these types counts against.
+GPU_QUOTA_CODE=L-DB2E81BA
+NAME="${INTERP_NAME:-interp}"
+IDLE_MIN="${INTERP_IDLE_MIN:-60}"
+MAX_HOURS="${INTERP_MAX_HOURS:-12}"
+DISK_GB="${INTERP_DISK_GB:-200}"
+SHARED="${INTERP_SHARED:-0}"   # 1: the box belongs to another project (see the top of this file)
+OWNER_BUSY="${INTERP_OWNER_BUSY:-}"
+OWNER_STAMP="${INTERP_OWNER_STAMP:-}"
+if [ "$SHARED" = 1 ] && [ -z "$OWNER_BUSY" ]; then
+  echo "INTERP_SHARED=1 needs INTERP_OWNER_BUSY: a command run on the box that exits 0 while its owner is working." >&2
+  exit 1
+fi
+# Per region: a key pair belongs to one region. A shared box's key is its owner's, named the same way.
+KEY_FILE="$HOME/.ssh/$NAME-$REGION.pem"
+KNOWN_HOSTS="$HOME/.ssh/$NAME-$REGION.known_hosts"
+# The SSH host is always `interp`, whichever box it points at, so Remote-SSH settings don't change.
+HOST_ALIAS=interp
+SSH_CONFIG="$HOME/.ssh/$HOST_ALIAS.config"
+AMI_NAME='Deep Learning OSS Nvidia Driver AMI GPU PyTorch * (Ubuntu 22.04)*'
+NO_CAPACITY=75     # the exit code when AWS has no capacity for the box
+REMOTE_DIR=mechinterp
+# Never copied either way: environments, caches, secrets and this computer's settings.
+SYNC_EXCLUDES=(--exclude .venv/ --exclude __pycache__/ --exclude .ipynb_checkpoints/ --exclude .ruff_cache/
+  --exclude .git/ --exclude .DS_Store --exclude '.env' --exclude '.env.*' --exclude secrets/ --exclude '*.pem'
+  --exclude .interp.local --exclude /site/)
+
+aws() { command aws --region "$REGION" "$@"; }
+say() { printf '\033[1m%s\033[0m\n' "$*" >&2; }
+
+instance_id() {
+  aws ec2 describe-instances \
+    --filters "Name=tag:Name,Values=$NAME" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+    --query 'Reservations[].Instances[0].InstanceId | [0]' --output text | sed 's/^None$//'
+}
+
+state() { aws ec2 describe-instances --instance-ids "$1" --query 'Reservations[0].Instances[0].State.Name' --output text; }
+instance_type() { aws ec2 describe-instances --instance-ids "$1" --query 'Reservations[0].Instances[0].InstanceType' --output text; }
+
+# On-demand price per hour in us-east-1, October 2026. Empty for a type or region not listed here.
+usd_per_hour() {
+  [ "$REGION" = us-east-1 ] || return 0
+  case "$1" in
+    g6.2xlarge) echo 0.98 ;; g5.2xlarge) echo 1.21 ;; g6e.2xlarge) echo 2.24 ;;
+    g6e.4xlarge) echo 3.00 ;; g7e.2xlarge) echo 3.36 ;; g7e.4xlarge) echo 4.00 ;;
+  esac
+}
+
+# What a running box costs, said once it's up.
+say_price() {
+  local t="$1" p
+  p=$(usd_per_hour "$t")
+  if [ -n "$p" ]; then
+    say "Billing: $t at about \$$p/hour until it stops (interp down, or the watchdog)."
+  else
+    say "Billing: $t at its on-demand rate in $REGION until it stops (prices: aws.amazon.com/ec2/pricing)."
+  fi
+}
+address() { aws ec2 describe-instances --instance-ids "$1" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text; }
+
+# HostKeyAlias: the address changes on every start, the box's host key doesn't.
+SSH_OPTS=(-i "$KEY_FILE" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KNOWN_HOSTS"
+  -o HostKeyAlias="$NAME" -o ServerAliveInterval=30 -o ConnectTimeout=10)
+
+ssh_box() {
+  local ip="$1"; shift
+  ssh "${SSH_OPTS[@]}" "ubuntu@$ip" "$@"
+}
+
+rsync_box() { rsync -az --update -e "ssh ${SSH_OPTS[*]}" "${SYNC_EXCLUDES[@]}" "$@"; }
+
+# The key pair: made once, kept in ~/.ssh.
+ensure_key() {
+  if ! aws ec2 describe-key-pairs --key-names "$NAME" >/dev/null 2>&1; then
+    say "Making key pair $NAME ($KEY_FILE)"
+    umask 077
+    aws ec2 create-key-pair --key-name "$NAME" --key-type ed25519 --query KeyMaterial --output text >"$KEY_FILE"
+  elif [ ! -f "$KEY_FILE" ]; then
+    echo "Key pair $NAME exists on AWS but $KEY_FILE is missing: run destroy, then up." >&2
+    exit 1
+  fi
+}
+
+# The security group: SSH from this computer's address only (re-pinned on every start).
+ensure_group() {
+  local vpc sg me old
+  vpc=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
+  sg=$(aws ec2 describe-security-groups --filters "Name=group-name,Values=$NAME" "Name=vpc-id,Values=$vpc" \
+    --query 'SecurityGroups[0].GroupId' --output text | sed 's/^None$//')
+  if [ -z "$sg" ]; then
+    say "Making security group $NAME"
+    sg=$(aws ec2 create-security-group --group-name "$NAME" --description "SSH to $NAME from one address" \
+      --vpc-id "$vpc" --query GroupId --output text)
+  fi
+  me="$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')/32"
+  for old in $(aws ec2 describe-security-groups --group-ids "$sg" \
+    --query 'SecurityGroups[0].IpPermissions[?FromPort==`22`].IpRanges[].CidrIp' --output text); do
+    [ "$old" = "$me" ] || aws ec2 revoke-security-group-ingress --group-id "$sg" --protocol tcp --port 22 --cidr "$old" >/dev/null
+  done
+  aws ec2 authorize-security-group-ingress --group-id "$sg" --protocol tcp --port 22 --cidr "$me" >/dev/null 2>&1 || true
+  echo "$sg"
+}
+
+# The watchdog, run every minute on the box: it stops the box (shutting down stops the instance) when it
+# has been idle for IDLE_MIN minutes, or MAX_HOURS after it started, whatever is happening.
+# Busy is: the GPU working (a notebook cell running), an SSH connection (a shell, or VS Code / Cursor
+# Remote-SSH with a notebook open), or setup still installing. A laptop that sleeps drops its
+# connection, so a forgotten editor window still ends in an idle stop.
+watchdog_script() {
+  cat <<'SH'
+#!/bin/bash
+. /etc/interp-idle.conf
+up=$(cut -d. -f1 /proc/uptime)
+if [ "$up" -gt $((MAX_HOURS * 3600)) ]; then shutdown -h now "interp: up $MAX_HOURS h"; exit; fi
+stamp=/run/interp-active
+[ -f $stamp ] || touch $stamp
+# A Jupyter kernel that used more than a second of CPU since the last check (an idle kernel uses ~none).
+kernel_busy() {
+  local now last
+  now=$(for p in $(pgrep -f ipykernel_launcher); do awk '{print $14 + $15}' /proc/$p/stat 2>/dev/null; done | awk '{s += $1} END {print s + 0}')
+  last=$(cat /run/interp-kernel-ticks 2>/dev/null || echo "$now")
+  echo "$now" >/run/interp-kernel-ticks
+  [ $((now - last)) -gt "$(getconf CLK_TCK)" ]
+}
+# Notebook work: the GPU working, a kernel computing, an interactive shell, setup still installing.
+# On a box of our own an SSH connection counts too (VS Code / Cursor Remote-SSH with a notebook open);
+# on a shared box it can't, because the other project's relay keeps one open all the time.
+notebook_busy() {
+  nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | awk '$1 > 5 {f = 1} END {exit !f}' && return 0
+  kernel_busy && return 0
+  if [ "${SHARED:-0}" != 1 ]; then [ -n "$(ss -Htn state established '( sport = :22 )' 2>/dev/null)" ] && return 0; fi
+  who | grep -q pts && return 0
+  pgrep -f 'uv (sync|pip|add)|hf (auth|download)|rsync' >/dev/null && return 0
+  return 1
+}
+# On a shared box the owner working also keeps it up (its own watchdog decides about that).
+other_busy() {
+  [ "${SHARED:-0}" = 1 ] && [ -x /usr/local/bin/interp-owner-busy ] || return 1
+  timeout 20 /usr/local/bin/interp-owner-busy >/dev/null 2>&1
+}
+if notebook_busy; then
+  touch $stamp
+  # The owner's watchdog stops the box after its own idle time; notebook work counts as activity for it too.
+  if [ "${SHARED:-0}" = 1 ] && [ -n "${OWNER_STAMP:-}" ]; then touch "$OWNER_STAMP"; fi
+elif other_busy; then
+  touch $stamp
+fi
+idle=$(( $(date +%s) - $(stat -c %Y $stamp) ))
+if [ "$idle" -gt $((IDLE_MIN * 60)) ]; then shutdown -h now "interp: idle for $IDLE_MIN min"; fi
+SH
+}
+
+# Its service and timer (every minute).
+watchdog_units() {
+  cat <<'UNITS'
+cat >/etc/systemd/system/interp-idle.service <<'UNIT'
+[Unit]
+Description=Stop this box when idle, or up too long
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/interp-idle
+UNIT
+cat >/etc/systemd/system/interp-idle.timer <<'UNIT'
+[Unit]
+Description=Check every minute whether this box should stop
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now interp-idle.timer
+UNITS
+}
+
+# First boot: the watchdog, with this computer's limits.
+user_data() {
+  printf '#!/bin/bash\nprintf "IDLE_MIN=%s\\nMAX_HOURS=%s\\nSHARED=%s\\n" >/etc/interp-idle.conf\n' "$IDLE_MIN" "$MAX_HOURS" "$SHARED"
+  printf "cat >/usr/local/bin/interp-idle <<'WATCHDOG'\n"; watchdog_script; printf 'WATCHDOG\nchmod +x /usr/local/bin/interp-idle\n'
+  watchdog_units
+}
+
+# On a running box: today's watchdog and limits (a box made with an older one gets this one).
+install_watchdog() {
+  local ip="$1"
+  { printf "cat >/etc/interp-idle.conf <<'CONF'\nIDLE_MIN=%s\nMAX_HOURS=%s\nSHARED=%s\nOWNER_STAMP=%q\nCONF\n" \
+      "$IDLE_MIN" "$MAX_HOURS" "$SHARED" "$OWNER_STAMP"
+    # The owner's busy command, verbatim, as its own script (the quoted heredoc expands nothing).
+    if [ "$SHARED" = 1 ]; then
+      printf "cat >/usr/local/bin/interp-owner-busy <<'OWNER'\n#!/bin/bash\n%s\nOWNER\nchmod +x /usr/local/bin/interp-owner-busy\n" "$OWNER_BUSY"
+    else
+      printf 'rm -f /usr/local/bin/interp-owner-busy\n'
+    fi
+    printf "cat >/usr/local/bin/interp-idle <<'WATCHDOG'\n"; watchdog_script; printf 'WATCHDOG\nchmod +x /usr/local/bin/interp-idle\n'
+    watchdog_units
+  } | ssh_box "$ip" 'sudo bash -s'
+}
+
+create() {
+  local sg ami t zones zone subnet out
+  ensure_key
+  sg=$(ensure_group)
+  ami=$(aws ec2 describe-images --owners amazon --filters "Name=name,Values=$AMI_NAME" Name=state,Values=available \
+    --query 'reverse(sort_by(Images,&CreationDate))[0].ImageId' --output text)
+  # Each zone that sells the type, until one has capacity; then the fallback types.
+  for t in $TYPE $FALLBACK_TYPES; do
+    zones=$(aws ec2 describe-instance-type-offerings --location-type availability-zone \
+      --filters "Name=instance-type,Values=$t" --query 'InstanceTypeOfferings[].Location' --output text)
+    for zone in $zones; do
+      subnet=$(aws ec2 describe-subnets --filters Name=default-for-az,Values=true "Name=availability-zone,Values=$zone" \
+        --query 'Subnets[0].SubnetId' --output text)
+      [ -n "$subnet" ] && [ "$subnet" != None ] || continue
+      say "Launching $t in $zone ($ami)"
+      if out=$(aws ec2 run-instances --image-id "$ami" --instance-type "$t" --key-name "$NAME" --security-group-ids "$sg" \
+        --subnet-id "$subnet" \
+        --instance-initiated-shutdown-behavior stop \
+        --block-device-mappings "DeviceName=/dev/sda1,Ebs={VolumeSize=$DISK_GB,VolumeType=gp3,DeleteOnTermination=true}" \
+        --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$NAME}]" "ResourceType=volume,Tags=[{Key=Name,Value=$NAME}]" \
+        --user-data "$(user_data)" --query 'Instances[0].InstanceId' --output text 2>&1); then
+        [ "$t" = "$TYPE" ] || say "No $TYPE capacity anywhere in $REGION: running on $t instead"
+        echo "$out"
+        return 0
+      fi
+      case "$out" in
+        *InsufficientInstanceCapacity*) say "  no $t capacity in $zone right now; next zone" ;;
+        *) echo "$out" >&2; return 1 ;;
+      esac
+    done
+  done
+  say "No capacity for $TYPE${FALLBACK_TYPES:+ or $FALLBACK_TYPES} in any zone of $REGION right now. Try again in a while, or another region (INTERP_REGION=…)."
+  return $NO_CAPACITY
+}
+
+# A stopped box starts in its own zone only: if that zone has no capacity now, say what to do.
+start_stopped() {
+  local out
+  say "Starting $1"
+  if ! out=$(aws ec2 start-instances --instance-ids "$1" 2>&1 >/dev/null); then
+    case "$out" in
+      *InsufficientInstanceCapacity*)
+        say "No capacity for this box in its zone right now. Try again in a while. (destroy + up would make one elsewhere, but deletes its disk and downloaded models.)"
+        exit $NO_CAPACITY ;;
+      *) echo "$out" >&2 ;;
+    esac
+    exit 1
+  fi
+}
+
+# The `interp` host for ssh and Remote-SSH, pointed at today's address.
+write_ssh_config() {
+  local ip="$1"
+  umask 077
+  cat >"$SSH_CONFIG" <<CONF
+# Written by $REPO/scripts/interp on every start: the address changes each time. Box: $NAME in $REGION.
+Host $HOST_ALIAS
+  HostName $ip
+  User ubuntu
+  IdentityFile $KEY_FILE
+  UserKnownHostsFile $KNOWN_HOSTS
+  HostKeyAlias $NAME
+  ServerAliveInterval 30
+CONF
+  # No ~/.ssh/config yet: make one with just the Include (nothing to disturb). An existing one is left to you.
+  if [ ! -e "$HOME/.ssh/config" ]; then
+    printf 'Include %s\n' "$SSH_CONFIG" >"$HOME/.ssh/config"
+    say "Made ~/.ssh/config with: Include $SSH_CONFIG"
+  elif ! grep -qs "Include.*$HOST_ALIAS.config" "$HOME/.ssh/config"; then
+    say "Once: add this line at the top of ~/.ssh/config (before any Host), so \`ssh $HOST_ALIAS\` and Remote-SSH find the box:"
+    say "  Include $SSH_CONFIG"
+  fi
+}
+
+# Start the box (creating it only when CREATE=1) and wait until SSH answers. Prints the address.
+start() {
+  local id ip
+  id=$(instance_id)
+  if [ -z "$id" ]; then
+    if [ "$SHARED" = 1 ]; then
+      echo "No box $NAME in $REGION. It's shared with another project and interp never creates it: make it from the project it belongs to, then interp up." >&2
+      exit 1
+    fi
+    [ "${CREATE:-0}" = 1 ] || { echo "No box ($NAME in $REGION): run interp up." >&2; exit 1; }
+    id=$(create) || exit $?
+  else
+    ensure_group >/dev/null
+    case "$(state "$id")" in
+      stopping) say "Waiting for $id to finish stopping"; aws ec2 wait instance-stopped --instance-ids "$id"; start_stopped "$id" ;;
+      stopped) start_stopped "$id" ;;
+    esac
+  fi
+  aws ec2 wait instance-running --instance-ids "$id"
+  ip=$(address "$id")
+  say "Waiting for SSH on $ip"
+  for _ in $(seq 60); do ssh_box "$ip" true 2>/dev/null && break; sleep 5; done
+  ssh_box "$ip" true
+  write_ssh_config "$ip"
+  echo "$ip"
+}
+
+push() { say "Copying $REPO to the box"; rsync_box "$REPO/" "ubuntu@$1:$REMOTE_DIR/"; }
+
+# uv, this repository's environment and its Jupyter kernel, idempotent; the watchdog brought up to date.
+# torch is the locked one (CUDA 13: Blackwell included), so the DLAMI's own PyTorch isn't used.
+setup() {
+  local ip="$1"
+  say "Setting up the box (the first time takes a few minutes)"
+  install_watchdog "$ip"
+  ssh_box "$ip" bash -s <<REMOTE
+set -euo pipefail
+export PATH="\$HOME/.local/bin:\$PATH"
+command -v uv >/dev/null || { curl -LsSf https://astral.sh/uv/install.sh | sh; }
+cd ~/$REMOTE_DIR
+uv sync -q
+uv run python -m ipykernel install --user --name=mech-interp --display-name mech-interp >/dev/null
+nvidia-smi --query-gpu=name,memory.total,memory.used,driver_version --format=csv,noheader
+echo "disk free: \$(df -h --output=avail / | tail -1 | tr -d ' ')"
+uv run --no-sync python -c 'import torch, sys; ok = torch.cuda.is_available(); print("torch", torch.__version__, "CUDA", torch.version.cuda, "|", torch.cuda.get_device_name(0) if ok else "NO GPU: is the driver too old for this CUDA?"); sys.exit(not ok)'
+REMOTE
+}
+
+# Is this computer and AWS account ready for `up`? Only looks: creates, starts and changes nothing.
+check() {
+  local problems=0 me vpc t zones need quota ami id p
+  ok() { printf '  ok    %s\n' "$*"; }
+  fix() { printf '  FIX   %s\n' "$*"; problems=$((problems + 1)); }
+  note() { printf '  note  %s\n' "$*"; }
+
+  echo "This computer"
+  for t in aws ssh rsync curl; do
+    if command -v "$t" >/dev/null; then ok "$t"; else fix "$t is missing: install it"; fi
+  done
+  command -v aws >/dev/null || { echo "Install the AWS CLI first: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"; return 1; }
+
+  echo "AWS account"
+  if me=$(aws sts get-caller-identity --query '[Account, Arn]' --output text 2>&1); then
+    ok "signed in: $me"
+  else
+    fix "not signed in to AWS: run aws configure (or aws sso login). $me"
+    echo; echo "$problems to fix before interp up."; return 1
+  fi
+  ok "region $REGION, size $SIZE: $TYPE${FALLBACK_TYPES:+ (fallback $FALLBACK_TYPES)}"
+  vpc=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text 2>/dev/null || true)
+  if [ -n "$vpc" ] && [ "$vpc" != None ]; then ok "default VPC $vpc"
+  else fix "no default VPC in $REGION: aws ec2 create-default-vpc --region $REGION"; fi
+  for t in $TYPE $FALLBACK_TYPES; do
+    zones=$(aws ec2 describe-instance-type-offerings --location-type availability-zone \
+      --filters "Name=instance-type,Values=$t" --query 'InstanceTypeOfferings[].Location' --output text 2>/dev/null || true)
+    if [ -n "$zones" ] && [ "$zones" != None ]; then ok "$t is sold in $REGION ($(wc -w <<<"$zones" | tr -d ' ') zones)"
+    elif [ "$t" = "$TYPE" ]; then fix "$t isn't sold in $REGION: pick another INTERP_SIZE or INTERP_REGION"
+    else note "fallback $t isn't sold in $REGION"; fi
+  done
+  need=$(aws ec2 describe-instance-types --instance-types "$TYPE" --query 'InstanceTypes[0].VCpuInfo.DefaultVCpus' --output text 2>/dev/null || true)
+  # An account that never changed the quota has no applied value: the AWS default applies.
+  quota=$(aws service-quotas get-service-quota --service-code ec2 --quota-code "$GPU_QUOTA_CODE" --query 'Quota.Value' --output text 2>/dev/null \
+    || aws service-quotas get-aws-default-service-quota --service-code ec2 --quota-code "$GPU_QUOTA_CODE" --query 'Quota.Value' --output text 2>/dev/null || true)
+  quota=${quota%.*}
+  if [ -z "$quota" ] || [ "$quota" = None ]; then
+    note "couldn't read the GPU quota (no Service Quotas permission?): look up 'Running On-Demand G and VT instances' in the Service Quotas console"
+  elif [ -n "$need" ] && [ "$quota" -ge "$need" ]; then
+    ok "GPU quota $quota vCPUs (this size needs $need)"
+  else
+    fix "GPU quota is $quota vCPUs; this size needs ${need:-?}. Ask for more (it can take a day): aws service-quotas request-service-quota-increase --service-code ec2 --quota-code $GPU_QUOTA_CODE --desired-value ${need:-16} --region $REGION"
+  fi
+  ami=$(aws ec2 describe-images --owners amazon --filters "Name=name,Values=$AMI_NAME" Name=state,Values=available \
+    --query 'reverse(sort_by(Images,&CreationDate))[0].ImageId' --output text 2>/dev/null || true)
+  if [ -n "$ami" ] && [ "$ami" != None ]; then ok "Deep Learning AMI $ami"
+  else fix "no Deep Learning AMI found in $REGION (or no permission to list images)"; fi
+
+  echo "The box"
+  id=$(instance_id)
+  if [ "$SHARED" = 1 ]; then
+    note "shared box $NAME (INTERP_SHARED=1): the size, quota and AMI lines above only matter for a box interp makes"
+    if [ -z "$id" ]; then fix "no box $NAME in $REGION: make it from the project it belongs to"
+    else ok "$id: $(state "$id"), $(instance_type "$id")"; fi
+  elif [ -z "$id" ]; then ok "none yet: interp up creates it"
+  else ok "$id: $(state "$id"), $(instance_type "$id")"; fi
+  if aws ec2 describe-key-pairs --key-names "$NAME" >/dev/null 2>&1; then
+    if [ -f "$KEY_FILE" ]; then ok "key pair $NAME, $KEY_FILE"
+    elif [ "$SHARED" = 1 ]; then fix "key pair $NAME exists on AWS but $KEY_FILE is missing: it's the other project's key, copy it from there"
+    else fix "key pair $NAME exists on AWS but $KEY_FILE is missing: interp destroy, then up"; fi
+  else ok "no key pair yet: up makes one"; fi
+  if grep -qs "Include.*$HOST_ALIAS.config" "$HOME/.ssh/config"; then ok "~/.ssh/config includes $SSH_CONFIG"
+  elif [ ! -e "$HOME/.ssh/config" ]; then ok "no ~/.ssh/config yet: up makes one with the Include for $HOST_ALIAS"
+  else note "add 'Include $SSH_CONFIG' at the top of ~/.ssh/config, before any Host (up says so too)"; fi
+  p=$(usd_per_hour "$TYPE")
+  if [ -n "$p" ]; then p="about \$$p/hour"; else p="its on-demand rate in $REGION"; fi
+  note "$TYPE costs $p while running. Set a budget alert: see docs/aws-box-runbook.md"
+
+  echo
+  if [ "$problems" -eq 0 ]; then echo "Ready: interp up"; else echo "$problems to fix before interp up."; return 1; fi
+}
+
+# A link to this script in a folder on PATH, so `interp` works from anywhere. The link (not a copy)
+# keeps it pointing at this repository: REPO is found through it.
+install_command() {
+  local dir="${INTERP_BIN:-$HOME/.local/bin}" rc
+  mkdir -p "$dir"
+  ln -sf "$REPO/scripts/interp" "$dir/interp"
+  say "Linked $dir/interp → $REPO/scripts/interp"
+  case ":$PATH:" in
+    *":$dir:"*) say "Ready: run interp from any folder (interp with no command lists them)." ;;
+    *)
+      case "${SHELL##*/}" in zsh) rc="~/.zshrc" ;; bash) rc="~/.bashrc" ;; *) rc="your shell's startup file" ;; esac
+      say "$dir isn't on your PATH yet. Add this line to $rc, then open a new terminal:"
+      say "  export PATH=\"$dir:\$PATH\"" ;;
+  esac
+}
+
+# Notebooks on this computer. Each notebook says in its metadata ("interp": model, local, ram_gb) whether
+# it can run without the box and how much memory it needs; this computer's RAM decides the rest.
+# Modes: list (a table), or resolve <nb|all> (the paths to run, one per line; refusals on stderr).
+notebooks() {
+  [ -x "$REPO/.venv/bin/python" ] || (cd "$REPO" && uv sync -q)
+  "$REPO/.venv/bin/python" -I -c "$NOTEBOOKS_PY" "$REPO" "$@"
+}
+NOTEBOOKS_PY='
+import glob, json, os, sys
+
+repo, mode, target = sys.argv[1], sys.argv[2], (sys.argv[3] if len(sys.argv) > 3 else "")
+ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+rows = []
+for path in sorted(glob.glob(os.path.join(repo, "notebooks", "*.ipynb"))):
+    meta = json.load(open(path)).get("metadata", {}).get("interp")
+    name = os.path.basename(path)[: -len(".ipynb")]
+    if meta is None:
+        meta, verdict, ok = {}, "no interp metadata: open it yourself (interp local lab)", False
+    elif not meta.get("local"):
+        verdict, ok = "box only (interp up)", False
+    elif meta.get("ram_gb", 0) > ram * 0.8:
+        verdict, ok = "needs ~%s GB of RAM, this computer has %.0f: use the box" % (meta["ram_gb"], ram), False
+    else:
+        verdict, ok = "runs here", True
+    rows.append((name, path, meta, verdict, ok))
+
+if mode == "list":
+    print("This computer: %.0f GB RAM\n" % ram)
+    for name, _, meta, verdict, _ in rows:
+        need = "%s GB" % meta["ram_gb"] if "ram_gb" in meta else "?"
+        print("  %-28s %-18s %-7s %s" % (name, meta.get("model", "?"), need, verdict))
+    sys.exit(0)
+
+chosen = [r for r in rows if target == "all" or r[0] == target or r[0].startswith(target + "-")]
+if not chosen:
+    sys.exit("No notebook matches %r. interp local lists them." % target)
+for name, path, _, verdict, ok in chosen:
+    if ok:
+        print(path)
+    else:
+        print("Skipping %s: %s" % (name, verdict), file=sys.stderr)
+'
+
+local_run() {
+  local target="${1:-}" paths nb start
+  [ -n "$target" ] || { echo "Which notebook? interp local run 02 (or all). interp local lists them." >&2; exit 1; }
+  paths=$(notebooks resolve "$target") || exit 1
+  [ -n "$paths" ] || { echo "Nothing to run here." >&2; exit 1; }
+  while IFS= read -r nb; do
+    say "Running $(basename "$nb") here (outputs are saved into the notebook; reload it from disk if Jupyter has it open)"
+    start=$(date +%s)
+    (cd "$REPO" && uv run jupyter nbconvert --to notebook --execute --inplace \
+      --ExecutePreprocessor.timeout=-1 --ExecutePreprocessor.kernel_name=python3 "$nb")
+    say "Done in $(( ($(date +%s) - start) / 60 )) min: $nb"
+  done < <(printf '%s\n' "$paths")
+}
+
+# The lesson site's kernel server (scripts/lesson-kernel), found from any folder.
+lesson_kernel() {
+  [ -x "$REPO/scripts/lesson-kernel" ] || { echo "This copy of the repository has no lesson pages (scripts/lesson-kernel is missing)." >&2; exit 1; }
+  exec "$REPO/scripts/lesson-kernel" "$@"
+}
+
+cmd="${1:-help}"
+case "$cmd" in
+  install)
+    install_command ;;
+  local)
+    case "${2:-list}" in
+      list) notebooks list ;;
+      run) local_run "${3:-}" ;;
+      lab) cd "$REPO" && exec uv run jupyter lab ;;
+      lesson) lesson_kernel "${3:-01}" ;;
+      *) echo "interp local [list | run <notebook|all> | lab | lesson <notebook>]" >&2; exit 1 ;;
+    esac ;;
+  notebook)
+    [ "${2:-}" = run ] && [ "$#" -eq 2 ] || { echo "interp notebook run" >&2; exit 1; }
+    command -v code >/dev/null || { echo "VS Code's code command is missing: install it in PATH from VS Code's Command Palette." >&2; exit 1; }
+    ip=$(start)
+    exec code --remote "ssh-remote+$HOST_ALIAS" "/home/ubuntu/$REMOTE_DIR" ;;
+  lab)
+    # The box's JupyterLab, reached at this computer's 127.0.0.1:<port> through the SSH tunnel:
+    # open the link it prints in a browser, or give it to VS Code as an existing Jupyter server.
+    port="${INTERP_LAB_PORT:-8888}"
+    ip=$(start)
+    say "JupyterLab on the box: open the http://127.0.0.1:$port/lab?token=... link below (in VS Code: Select Kernel > Existing Jupyter Server). Ctrl-C stops it; then interp down."
+    ssh_box "$ip" -t -L "$port:127.0.0.1:$port" \
+      "export PATH=\"\$HOME/.local/bin:\$PATH\"; cd ~/$REMOTE_DIR && uv run jupyter lab --no-browser --ip=127.0.0.1 --port=$port --ServerApp.port_retries=0" ;;
+  lesson)
+    # The lesson site's page for a notebook, its kernels on the box: lesson-kernel copies the repository
+    # up, then runs its server there behind an SSH tunnel. Ctrl-C stops it; then interp down.
+    lesson_kernel --box "${2:-01}" ;;
+  check)
+    check ;;
+  up)
+    ip=$(CREATE=1 start); push "$ip"; setup "$ip"
+    if [ "$SHARED" = 1 ]; then
+      say "Ready: $ip (ssh $HOST_ALIAS), the shared box $NAME. It stops itself when neither notebooks nor the other project have done anything for a while (the shorter of the two watchdogs' idle times), or after $MAX_HOURS h. Stop it now: interp down"
+    else
+      say "Ready: $ip (ssh $HOST_ALIAS). It stops itself after $IDLE_MIN min idle, or $MAX_HOURS h after starting. Stop it now: interp down"
+    fi
+    say_price "$(instance_type "$(instance_id)")" ;;
+  push)
+    ip=$(start); push "$ip" ;;
+  pull)
+    ip=$(start); say "Copying the box's $REMOTE_DIR back to $REPO"; rsync_box "ubuntu@$ip:$REMOTE_DIR/" "$REPO/" ;;
+  watchdog)
+    ip=$(start); install_watchdog "$ip" ;;
+  start)
+    ip=$(start); say "Running: $ip (ssh $HOST_ALIAS, or Remote-SSH to $HOST_ALIAS)."
+    say_price "$(instance_type "$(instance_id)")" ;;
+  login)
+    ip=$(start)
+    say "Accept the model's licence on huggingface.co first (Qwen needs none)."
+    ssh_box "$ip" -t '~/.local/bin/uvx --from huggingface_hub hf auth login' ;;
+  ssh)
+    ip=$(start); shift; ssh_box "$ip" -t "$@" ;;
+  state)
+    # Only looks: "<state> <address>", or "none". Starts nothing, changes nothing.
+    id=$(instance_id)
+    if [ -z "$id" ]; then echo none; exit 0; fi
+    s=$(state "$id")
+    if [ "$s" = running ]; then echo "running $(address "$id")"; else echo "$s"; fi ;;
+  status)
+    id=$(instance_id)
+    if [ -z "$id" ]; then echo "No box ($NAME in $REGION)."; exit 0; fi
+    s=$(state "$id"); echo "$id: $s"
+    if [ "$s" = running ]; then
+      ip=$(address "$id"); echo "address: $ip"
+      ssh_box "$ip" '. /etc/interp-idle.conf; uptime -p
+        idle=$(( $(date +%s) - $(stat -c %Y /run/interp-active 2>/dev/null || date +%s) ))
+        echo "idle $((idle / 60)) min: stops after $IDLE_MIN min idle, or $MAX_HOURS h up"' 2>/dev/null || true
+    fi ;;
+  down)
+    id=$(instance_id)
+    if [ -z "$id" ]; then echo "No box."; exit 0; fi
+    if [ "$SHARED" = 1 ] && [ "${2:-}" != --force ] && [ "$(state "$id")" = running ]; then
+      # Fails closed: if the box can't be asked, it isn't stopped.
+      # INTERP_OWNER_BUSY exits 0 when the owner is working, 1 when not; anything else (ssh failing) is unknown.
+      rc=0; ssh_box "$(address "$id")" "$OWNER_BUSY" >/dev/null 2>&1 || rc=$?
+      case "$rc" in
+        1) ;;
+        0) echo "$NAME is shared, and its owner is working on it now: not stopping it." >&2
+           echo "Its watchdog stops it once that's done. interp down --force stops it anyway." >&2; exit 1 ;;
+        *) echo "$NAME is shared, and interp couldn't ask it whether its owner is working: not stopping it." >&2
+           echo "interp down --force stops it anyway." >&2; exit 1 ;;
+      esac
+    fi
+    aws ec2 stop-instances --instance-ids "$id" >/dev/null; say "Stopping $id (the disk is kept)." ;;
+  destroy)
+    if [ "$SHARED" = 1 ]; then
+      echo "$NAME belongs to another project (INTERP_SHARED=1): interp won't destroy it, its disk, key or security group." >&2
+      exit 1
+    fi
+    read -r -p "Terminate $NAME in $REGION and delete its disk (downloaded models, work not pulled), key and security group? Type $NAME: " answer
+    [ "$answer" = "$NAME" ] || { echo "Left as it is."; exit 1; }
+    id=$(instance_id)
+    if [ -n "$id" ]; then
+      say "Terminating $id"; aws ec2 terminate-instances --instance-ids "$id" >/dev/null
+      aws ec2 wait instance-terminated --instance-ids "$id"
+    fi
+    sg=$(aws ec2 describe-security-groups --filters "Name=group-name,Values=$NAME" --query 'SecurityGroups[0].GroupId' --output text | sed 's/^None$//')
+    [ -z "$sg" ] || aws ec2 delete-security-group --group-id "$sg"
+    aws ec2 delete-key-pair --key-name "$NAME" >/dev/null 2>&1 || true
+    rm -f "$KEY_FILE" "$KNOWN_HOSTS"
+    # The `interp` host may point at another box by now (a shared one): only remove it if it's this box's.
+    if grep -qs "Box: $NAME in $REGION\.\$" "$SSH_CONFIG"; then rm -f "$SSH_CONFIG"; fi
+    say "Gone: instance, disk, security group and key." ;;
+  *)
+    # The comment block at the top of this file.
+    awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0" ;;
+esac
